@@ -84,6 +84,15 @@ CREATE TABLE "user"
 DROP TABLE "user";
 ```
 
+A migration script must not contain statements that return results, e.g. `SELECT`. JMigrate executes scripts with JDBC's
+`Statement.executeUpdate`, which PostgreSQL and MySQL reject for such statements. If you need to call a function for its side effect,
+use a statement that returns no results instead:
+
+| Database   | Instead of                  | Use                                                     |
+|------------|-----------------------------|---------------------------------------------------------|
+| PostgreSQL | `SELECT setval('seq', 10);` | `DO $$ BEGIN PERFORM setval('seq', 10); END $$;` or `ALTER SEQUENCE seq RESTART WITH 11;` |
+| MySQL      | `SELECT SLEEP(1);`          | `DO SLEEP(1);`                                          |
+
 Then, when you app starts, you must call JMigrate to migrate your database:
 
 ```
@@ -207,7 +216,7 @@ as partially applied. In that case, there is nothing to revert, and you only nee
 
 Data changes (`INSERT`, `UPDATE`, `DELETE`) are transactional on MySQL (with InnoDB), as long as no DDL statement is executed in between.
 
-On PostgreSQL, `allowMultipleStatementsOnMySQL` has no effect. PostgreSQL always allows multiple statements because a failed script is rolled back entirely.
+On PostgreSQL and SQLite, `allowMultipleStatementsOnMySQL` has no effect. They always allow multiple statements because a failed script is rolled back entirely.
 
 
 How it works

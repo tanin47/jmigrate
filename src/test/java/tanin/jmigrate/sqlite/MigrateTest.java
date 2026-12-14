@@ -43,6 +43,50 @@ public class MigrateTest extends Base {
    assertTrue(ex.getMessage().contains("2.sql"));
   }
 
+  private static String tables(tanin.jmigrate.DatabaseConnection conn) throws Exception {
+    var result = new String[1];
+    conn.executeQuery(
+      "SELECT group_concat(name, ',') FROM (SELECT name FROM sqlite_master WHERE type IN ('table', 'trigger') AND name LIKE 'jmigrate_%_%' AND name NOT LIKE 'jmigrate_already%' AND name NOT LIKE 'jmigrate_lock' ORDER BY name)",
+      rs -> {
+        rs.next();
+        result[0] = rs.getString(1);
+      }
+    );
+    return result[0];
+  }
+
+  @Test
+  void executeAllStatementsInScript() throws Exception {
+    var scriptDir = new JMigrate.MigrateScriptDir(MigrateTest.class, "/sqlite/multisql");
+    try (var migrate = new JMigrate(DATABASE_URL, scriptDir, true)) {
+      migrate.migrate();
+
+      assertEquals("jmigrate_multi_first,jmigrate_multi_second,jmigrate_multi_trigger", tables(migrate.databaseConnection));
+      // Both inserts in 2.sql are executed, and the trigger copies them.
+      migrate.databaseConnection.executeQuery("SELECT COUNT(*) FROM jmigrate_multi_second", rs -> {
+        rs.next();
+        assertEquals(2, rs.getInt(1));
+      });
+
+      // All the statements in the down scripts are executed as well.
+      migrate.databaseConnection.execute("UPDATE jmigrate_already_migrated_script SET up_script = 'something else' WHERE id = 1");
+      migrate.applyDown(migrate.alreadyMigratedScriptService.getAll(), 0, JMigrate.getMigrateScripts(scriptDir));
+      assertNull(tables(migrate.databaseConnection));
+    }
+  }
+
+  @Test
+  void rollbackFailedScriptEntirely() throws Exception {
+    var scriptDir = new JMigrate.MigrateScriptDir(MigrateTest.class, "/sqlite/failsql");
+    try (var migrate = new JMigrate(DATABASE_URL, scriptDir, true)) {
+      assertThrows(RuntimeException.class, migrate::migrate);
+
+      // SQLite supports transactional DDL, so the first CREATE TABLE is rolled back as well.
+      assertNull(tables(migrate.databaseConnection));
+      assertEquals(0, migrate.alreadyMigratedScriptService.getAll().length);
+    }
+  }
+
   @Test
   void getMigrateScripts() {
     var scripts = JMigrate.getMigrateScripts(new JMigrate.MigrateScriptDir(MigrateTest.class, "/sqlite/testsql"));

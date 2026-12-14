@@ -1,5 +1,5 @@
 # --- !Ups
 
-SELECT pg_sleep(10);
+DO $$ BEGIN PERFORM pg_sleep(10); END $$;
 
 # --- !Downs

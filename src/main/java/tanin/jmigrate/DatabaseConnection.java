@@ -103,6 +103,21 @@ public class DatabaseConnection implements AutoCloseable {
     }
   }
 
+  /**
+   * Executes a migration script, which might contain multiple statements.
+   * <p>
+   * Statement.executeUpdate is used for all databases because it executes all the statements on every database.
+   * SQLite's PreparedStatement and Statement.execute only execute the first statement and silently ignore the rest.
+   * A migration script must not contain statements that return results (e.g. SELECT); PostgreSQL and MySQL reject them
+   * with executeUpdate.
+   */
+  public void executeScript(String script) throws SQLException {
+    logger.info("Executing: " + script);
+    try (var stmt = connection.createStatement()) {
+      stmt.executeUpdate(script);
+    }
+  }
+
   public void execute(String sql) throws SQLException {
     execute(sql, new Object[0]);
   }

@@ -1,5 +1,5 @@
 # --- !Ups
 
-SELECT SLEEP(10);
+DO SLEEP(10);
 
 # --- !Downs
