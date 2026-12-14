@@ -6,6 +6,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Properties;
 import java.util.logging.Logger;
 
@@ -36,11 +37,31 @@ public class DatabaseConnection implements AutoCloseable {
 
     if (url.startsWith("jdbc:mysql:") || url.startsWith("jdbc:mariadb:")) {
       // MySQL and MariaDB cannot roll back DDL statements, so a script with multiple statements might be partially applied.
-      // By default, only one statement per script is allowed. This overrides allowMultiQueries in the URL, if any.
+      // By default, only one statement per script is allowed.
+      // allowMultiQueries is removed from the URL because the MariaDB driver lets the URL override the properties.
+      url = removeQueryParameter(url, "allowMultiQueries");
       props.setProperty("allowMultiQueries", String.valueOf(allowMultipleStatementsOnMySQL));
     }
 
     connection = DriverManager.getConnection(url, props);
+  }
+
+  static String removeQueryParameter(String url, String name) {
+    var queryIndex = url.indexOf('?');
+    if (queryIndex == -1) {
+      return url;
+    }
+
+    var params = new ArrayList<String>();
+    for (var param : url.substring(queryIndex + 1).split("&")) {
+      var key = param.split("=", 2)[0];
+      if (!param.isEmpty() && !key.equalsIgnoreCase(name)) {
+        params.add(param);
+      }
+    }
+
+    var base = url.substring(0, queryIndex);
+    return params.isEmpty() ? base : base + "?" + String.join("&", params);
   }
 
   private static String convertToJdbcUrl(String url, String jdbcPrefix, Properties props) throws URISyntaxException {

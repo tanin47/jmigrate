@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class LockTest extends Base {
   @Test
-  void throwTimeout() throws Exception {
+  public void throwTimeout() throws Exception {
     var scriptDir = new JMigrate.MigrateScriptDir(LockTest.class, "/mysql/timeoutsql");
     var thread = new Thread(() -> {
       try {
