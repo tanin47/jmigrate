@@ -46,6 +46,24 @@ public class MigrateTest extends Base {
   }
 
   @Test
+  void rollbackFailedScriptEntirely() throws Exception {
+    var scriptDir = new JMigrate.MigrateScriptDir(MigrateTest.class, "/postgres/failsql");
+    try (var migrate = new JMigrate(DATABASE_URL, scriptDir, true)) {
+      assertThrows(RuntimeException.class, migrate::migrate);
+
+      // PostgreSQL supports transactional DDL, so the first CREATE TABLE is rolled back as well.
+      migrate.databaseConnection.executeQuery(
+        "SELECT COUNT(*) FROM information_schema.tables WHERE table_name LIKE 'jmigrate_fail_%'",
+        rs -> {
+          rs.next();
+          assertEquals(0, rs.getInt(1));
+        }
+      );
+      assertEquals(0, migrate.alreadyMigratedScriptService.getAll().length);
+    }
+  }
+
+  @Test
   void getMigrateScripts() {
     var scripts = JMigrate.getMigrateScripts(new JMigrate.MigrateScriptDir(MigrateTest.class, "/postgres/testsql"));
     assertEquals(3, scripts.length);

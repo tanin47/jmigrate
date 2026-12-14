@@ -27,7 +27,7 @@ Try it out for your apps today! Please don't hesitate to open an issue if you ha
 |---------------|----------------|
 | PostgreSQL    | ✅ Supported    |
 | SQLite        | ✅ Supported    |
-| MySQL         | 🔜 Coming Soon |
+| MySQL         | ✅ Supported (see [MySQL's limitation on DDL](#mysql-and-its-limitation-on-ddl)) |
 | MariaDB       | 🔜 Coming Soon |
 | Oracle        | 🔜 Coming Soon |
 | MS SQL Server | 🔜 Coming Soon |
@@ -90,7 +90,7 @@ Then, when you app starts, you must call JMigrate to migrate your database:
 import tanin.jmigrate.JMigrate;
 
 JMigrate.migrate(
-  "postgres://jmigrate_test_user:test@127.0.0.1:5432/jmigrate_test", // The target database JDBC URL.
+  "postgres://jmigrate_test_user:test@127.0.0.1:5432/jmigrate_test", // The target database URL. It can be a JDBC URL (e.g. jdbc:postgresql://..., jdbc:mysql://..., jdbc:sqlite:...) or postgres://user:pass@host:port/db or mysql://user:pass@host:port/db
   YourApp.class, // The class that can access the resources. It should be a class that is in the same jar as the rsources that contain the migration scripts.
   "/migrations // The dir of the migration scripts within the resources,
   false // `allowExecutingDownScripts` indicates whether to allow the down script execution. Recommendation: false for production and true for development.
@@ -101,12 +101,120 @@ JMigrate will automatically migrate the database schema to the final state.
 
 If `allowExecutingDownScripts` is false (recommended for production), and the down scripts need to be executed, an exception of `ExecutingDownScriptForbiddenException` will be thrown.
 
+On MySQL, each migration script may contain only one statement by default. See [MySQL and its limitation on DDL](#mysql-and-its-limitation-on-ddl).
+
+The database URL can be either a JDBC URL or a URL in the below format:
+
+| Database   | URL                                                                                       |
+|------------|-------------------------------------------------------------------------------------------|
+| PostgreSQL | `postgres://user:pass@host:5432/db` or `jdbc:postgresql://host:5432/db?user=...&password=...` |
+| MySQL      | `mysql://user:pass@host:3306/db` or `jdbc:mysql://host:3306/db?user=...&password=...`       |
+| SQLite     | `jdbc:sqlite:/path/to/file.db`                                                            |
+
+Remember to include the JDBC driver of your database (e.g. `org.postgresql:postgresql`, `com.mysql:mysql-connector-j`, or `org.xerial:sqlite-jdbc`) in your project.
+
+
+MySQL and its limitation on DDL
+--------------------------------
+
+MySQL is supported with a few differences from PostgreSQL and SQLite:
+
+- **Quote identifiers with backticks.** MySQL treats `"user"` as a string literal, not a table name. Use `` `user` `` or no quotes at all.
+- **DDL statements cannot be rolled back.** On PostgreSQL and SQLite, DDL statements (e.g. `CREATE`, `ALTER`, `DROP`) are transactional,
+  and JMigrate executes each migration script in a transaction, so a script that fails midway is rolled back entirely.
+  On MySQL, every DDL statement commits implicitly, before and after it runs. A transaction cannot undo it.
+- **Therefore, each migration script must contain only one statement by default.**
+
+### One statement per script (default)
+
+Since MySQL 8.0, a single DDL statement is atomic: it either succeeds entirely or changes nothing. With one statement per script,
+a failed script never leaves the database partially migrated. You can fix the script and run JMigrate again, just like on PostgreSQL.
+
+JMigrate enforces this by disabling MySQL's `allowMultiQueries` (even if your JDBC URL enables it). A script with multiple statements
+fails with a syntax error, and nothing in it is executed. For example, instead of one script that adds two columns, write two scripts:
+
+```
+# 4.sql
+# --- !Ups
+
+ALTER TABLE `user` ADD COLUMN `age` INT;
+
+# --- !Downs
+
+ALTER TABLE `user` DROP COLUMN `age`;
+```
+
+```
+# 5.sql
+# --- !Ups
+
+ALTER TABLE `user` ADD COLUMN `nickname` TEXT;
+
+# --- !Downs
+
+ALTER TABLE `user` DROP COLUMN `nickname`;
+```
+
+Note that a single `ALTER TABLE` can contain multiple changes, e.g. ``ALTER TABLE `user` ADD COLUMN `age` INT, ADD COLUMN `nickname` TEXT;``,
+and it is still one atomic statement.
+
+### Multiple statements per script (opt-in)
+
+If you need multiple statements in one script (e.g. adding a column and backfilling it with an `UPDATE`), you can opt in by setting `allowMultipleStatementsOnMySQL` to true:
+
+```
+JMigrate.migrate(
+  "mysql://user:pass@127.0.0.1:3306/db",
+  YourApp.class,
+  "/migrations",
+  false, // allowExecutingDownScripts
+  true   // allowMultipleStatementsOnMySQL
+);
+```
+
+The trade-off is that a script can now fail midway and leave the database *partially migrated*. Consider the below script:
+
+```
+# --- !Ups
+
+ALTER TABLE `user` ADD COLUMN `age` INT;
+ALTER TABLE `user` ADD COLUMN `nickname` NON_EXISTENT_TYPE;
+
+# --- !Downs
+
+ALTER TABLE `user` DROP COLUMN `nickname`;
+ALTER TABLE `user` DROP COLUMN `age`;
+```
+
+The first statement succeeds and is committed. The second statement fails. `age` exists, but the script isn't recorded as applied.
+Simply re-running the script would fail with "Duplicate column name 'age'".
+
+JMigrate detects this situation instead of leaving you with a confusing error:
+
+1. Before executing a script, JMigrate records it in the table `jmigrate_in_progress_script`.
+2. The script and its bookkeeping (recording it as applied and removing it from `jmigrate_in_progress_script`) are executed together.
+3. If the script fails, its record stays in `jmigrate_in_progress_script`, and JMigrate throws `PartiallyAppliedScriptException`.
+4. JMigrate refuses to run any migration until the partially applied script is resolved. Every subsequent run throws `PartiallyAppliedScriptException` with instructions.
+
+To resolve a partially applied script:
+
+1. Inspect the database and manually revert the statements that were applied, so the database is in the state before the script was executed. In the above example, run ``ALTER TABLE `user` DROP COLUMN `age`;``.
+2. Delete the row of the script from `jmigrate_in_progress_script`.
+3. Fix the script and run JMigrate again.
+
+Since JMigrate cannot tell which statements were applied, a script that fails on its very first statement (e.g. a syntax error) is also reported
+as partially applied. In that case, there is nothing to revert, and you only need to delete the row from `jmigrate_in_progress_script`.
+
+Data changes (`INSERT`, `UPDATE`, `DELETE`) are transactional on MySQL (with InnoDB), as long as no DDL statement is executed in between.
+
+On PostgreSQL, `allowMultipleStatementsOnMySQL` has no effect. PostgreSQL always allows multiple statements because a failed script is rolled back entirely.
+
 
 How it works
 -------------
 
 JMigrate creates 2 database tables to manage the state of the database: `jmigrate_already_migrated_script` 
-and `jmigrate_lock`.
+and `jmigrate_lock`. On MySQL, it creates an additional table, `jmigrate_in_progress_script`, to detect [partially applied scripts](#multiple-statements-per-script-opt-in).
 
 Then, it checks the current set of scripts against the state in the database tables.
 
@@ -124,10 +232,44 @@ If you accidentally modify a prior migration script, we recommend reverting the 
 If you really want the modification, then you will need to modify the record in `jmigrate_already_migrated_script` to
 match your modified script.
 
+Each migration script and its record in `jmigrate_already_migrated_script` are executed in a single transaction.
+On PostgreSQL and SQLite, a failed script is rolled back entirely. On MySQL, DDL statements cannot be rolled back;
+see [MySQL and its limitation on DDL](#mysql-and-its-limitation-on-ddl).
+
+
 How to develop
 ---------------
 
-1. `./gradlew test` in order to run all tests.
+The tests run against PostgreSQL and MySQL servers and a temporary SQLite file. The tests expect:
+
+| Database   | Address          | User                         | Database        |
+|------------|------------------|------------------------------|-----------------|
+| PostgreSQL | `127.0.0.1:5432` | `jmigrate_test_user` / `test` | `jmigrate_test` |
+| MySQL      | `127.0.0.1:3306` | `jmigrate_test_user` / `test` | `jmigrate_test` |
+
+### Testing locally with Docker (recommended)
+
+`./setup/start_databases.sh` builds a Docker image with PostgreSQL 16 and MySQL 8.0 (see `setup/Dockerfile`) and starts it
+as the container `jmigrate-test-databases`. The test users and databases are created when the image is built.
+
+1. Start Docker.
+2. Run `./setup/start_databases.sh`. It waits until both databases are ready and prints their URLs.
+3. Run `./gradlew test`.
+4. When you're done, run `docker rm -f jmigrate-test-databases`.
+
+Running `./setup/start_databases.sh` again rebuilds the image and replaces the container, which gives you fresh databases.
+
+If PostgreSQL or MySQL is already running on your machine, port 5432 or 3306 is taken, and the container fails to start.
+Stop the local database (e.g. `brew services stop postgresql@16`) before running the script.
+You can also map the container to other ports with `POSTGRES_PORT=5433 MYSQL_PORT=3307 ./setup/start_databases.sh`,
+but the tests always connect to 5432 and 3306, so you'd need to change `DATABASE_URL` in `src/test/java/tanin/jmigrate/postgres/Base.java`
+and `src/test/java/tanin/jmigrate/mysql/Base.java` accordingly.
+
+### Testing locally without Docker
+
+1. PostgreSQL: run `./setup/setup_db.sh`.
+2. MySQL: run `mysql -u root < ./setup/mysql.sql`.
+3. Run `./gradlew test`.
 
 
 How to publish the JAR file
