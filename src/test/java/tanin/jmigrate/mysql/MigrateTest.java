@@ -47,7 +47,7 @@ public class MigrateTest extends Base {
   @Test
   void reportPartiallyAppliedScript() throws Exception {
     var partialDir = new JMigrate.MigrateScriptDir(MigrateTest.class, "/mysql/partialsql");
-    var migrate = new JMigrate(DATABASE_URL, partialDir, true);
+    var migrate = new JMigrate(DATABASE_URL, partialDir, true, true);
 
     // The first CREATE TABLE succeeds and cannot be rolled back. The second one fails.
     var ex = assertThrows(JMigrate.PartiallyAppliedScriptException.class, migrate::migrate);
@@ -71,7 +71,7 @@ public class MigrateTest extends Base {
 
     // JMigrate refuses to run any migration until the partially applied script is resolved.
     var validDir = new JMigrate.MigrateScriptDir(MigrateTest.class, "/mysql/testsql");
-    var blocked = new JMigrate(DATABASE_URL, validDir, true);
+    var blocked = new JMigrate(DATABASE_URL, validDir, true, true);
     var ex2 = assertThrows(JMigrate.PartiallyAppliedScriptException.class, blocked::migrate);
     assertTrue(ex2.getMessage().contains("the up script of 1.sql failed midway"), ex2.getMessage());
     assertTrue(ex2.getMessage().contains("jmigrate_in_progress_script"), ex2.getMessage());
@@ -86,6 +86,38 @@ public class MigrateTest extends Base {
 
     migrate.close();
     blocked.close();
+  }
+
+  @Test
+  void rejectMultipleStatementsByDefault() throws Exception {
+    var multiDir = new JMigrate.MigrateScriptDir(MigrateTest.class, "/mysql/multisql");
+
+    // allowMultiQueries=true in the URL must not bypass the default.
+    for (var url : new String[]{DATABASE_URL, "jdbc:mysql://127.0.0.1:3306/jmigrate_test?user=jmigrate_test_user&password=test&allowMultiQueries=true"}) {
+      try (var migrate = new JMigrate(url, multiDir, true)) {
+        var ex = assertThrows(RuntimeException.class, migrate::migrate);
+        assertTrue(ex.getMessage().contains("only one statement per script is allowed"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("the up script of 1.sql"), ex.getMessage());
+
+        // MySQL rejects the whole script, so nothing is applied, and nothing is reported as partially applied.
+        assertFalse(tableExists(migrate.databaseConnection, "jmigrate_multi_first"));
+        assertEquals(0, migrate.alreadyMigratedScriptService.getAll().length);
+        assertEquals(0, migrate.inProgressScriptService.getAll().length);
+      }
+    }
+  }
+
+  @Test
+  void allowMultipleStatementsOnMySQLWhenOptedIn() throws Exception {
+    JMigrate.migrate(DATABASE_URL, MigrateTest.class, "/mysql/multisql", false, true);
+
+    var multiDir = new JMigrate.MigrateScriptDir(MigrateTest.class, "/mysql/multisql");
+    try (var migrate = new JMigrate(DATABASE_URL, multiDir, false, true)) {
+      assertTrue(tableExists(migrate.databaseConnection, "jmigrate_multi_first"));
+      assertTrue(tableExists(migrate.databaseConnection, "jmigrate_multi_second"));
+      assertSameScripts(JMigrate.getMigrateScripts(multiDir), migrate.alreadyMigratedScriptService.getAll());
+      assertEquals(0, migrate.inProgressScriptService.getAll().length);
+    }
   }
 
   @Test

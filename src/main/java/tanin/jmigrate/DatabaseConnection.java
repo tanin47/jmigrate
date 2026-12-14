@@ -12,8 +12,18 @@ import java.util.logging.Logger;
 public class DatabaseConnection implements AutoCloseable {
   private static final Logger logger = Logger.getLogger(DatabaseConnection.class.getName());
   public Connection connection;
+  /**
+   * Whether a migration script may contain multiple statements. This only affects MySQL and MariaDB.
+   * PostgreSQL and SQLite always run a whole script in a transaction, so multiple statements are safe there.
+   */
+  public final boolean allowMultipleStatementsOnMySQL;
 
   public DatabaseConnection(String url) throws SQLException, URISyntaxException {
+    this(url, false);
+  }
+
+  public DatabaseConnection(String url, boolean allowMultipleStatementsOnMySQL) throws SQLException, URISyntaxException {
+    this.allowMultipleStatementsOnMySQL = allowMultipleStatementsOnMySQL;
     var props = new Properties();
 
     if (url.startsWith("postgresql://") || url.startsWith("postgres://")) {
@@ -25,8 +35,9 @@ public class DatabaseConnection implements AutoCloseable {
     }
 
     if (url.startsWith("jdbc:mysql:") || url.startsWith("jdbc:mariadb:")) {
-      // A migration script often contains multiple statements.
-      props.setProperty("allowMultiQueries", "true");
+      // MySQL and MariaDB cannot roll back DDL statements, so a script with multiple statements might be partially applied.
+      // By default, only one statement per script is allowed. This overrides allowMultiQueries in the URL, if any.
+      props.setProperty("allowMultiQueries", String.valueOf(allowMultipleStatementsOnMySQL));
     }
 
     connection = DriverManager.getConnection(url, props);
@@ -53,8 +64,9 @@ public class DatabaseConnection implements AutoCloseable {
     return jdbcPrefix + host + portStr + "/" + database;
   }
 
-  DatabaseConnection(Connection connection) {
+  DatabaseConnection(Connection connection, boolean allowMultipleStatementsOnMySQL) {
     this.connection = connection;
+    this.allowMultipleStatementsOnMySQL = allowMultipleStatementsOnMySQL;
   }
 
   private Dialect dialect;

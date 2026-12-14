@@ -8,8 +8,6 @@ CREATE TABLE `jmigrate_test_user`
     password_expired_at DATETIME
 );
 
-CREATE INDEX jmigrate_test_user_username ON `jmigrate_test_user` (username(255));
-
 # --- !Downs
 
 DROP TABLE `jmigrate_test_user`;

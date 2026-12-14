@@ -101,6 +101,8 @@ JMigrate will automatically migrate the database schema to the final state.
 
 If `allowExecutingDownScripts` is false (recommended for production), and the down scripts need to be executed, an exception of `ExecutingDownScriptForbiddenException` will be thrown.
 
+On MySQL, each migration script may contain only one statement by default. See [MySQL and its limitation on DDL](#mysql-and-its-limitation-on-ddl).
+
 The database URL can be either a JDBC URL or a URL in the below format:
 
 | Database   | URL                                                                                       |
@@ -118,13 +120,59 @@ MySQL and its limitation on DDL
 MySQL is supported with a few differences from PostgreSQL and SQLite:
 
 - **Quote identifiers with backticks.** MySQL treats `"user"` as a string literal, not a table name. Use `` `user` `` or no quotes at all.
-- **Multiple statements in one script are supported.** JMigrate enables `allowMultiQueries` on MySQL connections automatically.
-- **DDL statements cannot be rolled back.** This is the most important difference.
+- **DDL statements cannot be rolled back.** On PostgreSQL and SQLite, DDL statements (e.g. `CREATE`, `ALTER`, `DROP`) are transactional,
+  and JMigrate executes each migration script in a transaction, so a script that fails midway is rolled back entirely.
+  On MySQL, every DDL statement commits implicitly, before and after it runs. A transaction cannot undo it.
+- **Therefore, each migration script must contain only one statement by default.**
 
-On PostgreSQL and SQLite, DDL statements (e.g. `CREATE`, `ALTER`, `DROP`) are transactional. JMigrate executes each migration
-script in a transaction, so a script that fails midway is rolled back entirely. You can fix the script and run JMigrate again.
+### One statement per script (default)
 
-On MySQL, every DDL statement commits implicitly, before and after it runs. A transaction cannot undo it. Consider the below script:
+Since MySQL 8.0, a single DDL statement is atomic: it either succeeds entirely or changes nothing. With one statement per script,
+a failed script never leaves the database partially migrated. You can fix the script and run JMigrate again, just like on PostgreSQL.
+
+JMigrate enforces this by disabling MySQL's `allowMultiQueries` (even if your JDBC URL enables it). A script with multiple statements
+fails with a syntax error, and nothing in it is executed. For example, instead of one script that adds two columns, write two scripts:
+
+```
+# 4.sql
+# --- !Ups
+
+ALTER TABLE `user` ADD COLUMN `age` INT;
+
+# --- !Downs
+
+ALTER TABLE `user` DROP COLUMN `age`;
+```
+
+```
+# 5.sql
+# --- !Ups
+
+ALTER TABLE `user` ADD COLUMN `nickname` TEXT;
+
+# --- !Downs
+
+ALTER TABLE `user` DROP COLUMN `nickname`;
+```
+
+Note that a single `ALTER TABLE` can contain multiple changes, e.g. ``ALTER TABLE `user` ADD COLUMN `age` INT, ADD COLUMN `nickname` TEXT;``,
+and it is still one atomic statement.
+
+### Multiple statements per script (opt-in)
+
+If you need multiple statements in one script (e.g. adding a column and backfilling it with an `UPDATE`), you can opt in by setting `allowMultipleStatementsOnMySQL` to true:
+
+```
+JMigrate.migrate(
+  "mysql://user:pass@127.0.0.1:3306/db",
+  YourApp.class,
+  "/migrations",
+  false, // allowExecutingDownScripts
+  true   // allowMultipleStatementsOnMySQL
+);
+```
+
+The trade-off is that a script can now fail midway and leave the database *partially migrated*. Consider the below script:
 
 ```
 # --- !Ups
@@ -138,8 +186,8 @@ ALTER TABLE `user` DROP COLUMN `nickname`;
 ALTER TABLE `user` DROP COLUMN `age`;
 ```
 
-The first statement succeeds and is committed. The second statement fails. The database is now *partially migrated*:
-`age` exists, but the script isn't recorded as applied. Simply re-running the script would fail with "Duplicate column name 'age'".
+The first statement succeeds and is committed. The second statement fails. `age` exists, but the script isn't recorded as applied.
+Simply re-running the script would fail with "Duplicate column name 'age'".
 
 JMigrate detects this situation instead of leaving you with a confusing error:
 
@@ -157,16 +205,16 @@ To resolve a partially applied script:
 Since JMigrate cannot tell which statements were applied, a script that fails on its very first statement (e.g. a syntax error) is also reported
 as partially applied. In that case, there is nothing to revert, and you only need to delete the row from `jmigrate_in_progress_script`.
 
-**We strongly recommend having only one DDL statement per migration script on MySQL.** Since MySQL 8.0, a single DDL statement is atomic.
-A script with one DDL statement either succeeds entirely or changes nothing, so it never leaves the database partially migrated.
 Data changes (`INSERT`, `UPDATE`, `DELETE`) are transactional on MySQL (with InnoDB), as long as no DDL statement is executed in between.
+
+On PostgreSQL, `allowMultipleStatementsOnMySQL` has no effect. PostgreSQL always allows multiple statements because a failed script is rolled back entirely.
 
 
 How it works
 -------------
 
 JMigrate creates 2 database tables to manage the state of the database: `jmigrate_already_migrated_script` 
-and `jmigrate_lock`. On MySQL, it creates an additional table, `jmigrate_in_progress_script`, to detect [partially applied scripts](#mysql-and-its-limitation-on-ddl).
+and `jmigrate_lock`. On MySQL, it creates an additional table, `jmigrate_in_progress_script`, to detect [partially applied scripts](#multiple-statements-per-script-opt-in).
 
 Then, it checks the current set of scripts against the state in the database tables.
 
