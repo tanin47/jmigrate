@@ -16,34 +16,79 @@ public class DatabaseConnection implements AutoCloseable {
   public DatabaseConnection(String url) throws SQLException, URISyntaxException {
     var props = new Properties();
 
-    if (url.startsWith("jdbc:postgres")) {
-      // do nothing
-    } else if (url.startsWith("postgresql://") || url.startsWith("postgres://")) {
-      var uri = new URI(url);
-      var host = uri.getHost();
-      var port = uri.getPort();
-      var database = uri.getPath().substring(1);
-      var portStr = port == -1 ? "" : ":" + port;
+    if (url.startsWith("postgresql://") || url.startsWith("postgres://")) {
+      url = convertToJdbcUrl(url, "jdbc:postgresql://", props);
+    } else if (url.startsWith("mysql://")) {
+      url = convertToJdbcUrl(url, "jdbc:mysql://", props);
+    } else if (url.startsWith("mariadb://")) {
+      url = convertToJdbcUrl(url, "jdbc:mariadb://", props);
+    }
 
-      var userInfo = uri.getUserInfo();
-
-      if (userInfo != null) {
-        var userAndPassword = userInfo.split(":");
-
-        if (userAndPassword.length == 2) {
-          props.setProperty("user", userAndPassword[0]);
-          props.setProperty("password", userAndPassword[1]);
-        }
-      }
-
-      url = "jdbc:postgresql://" + host + portStr + "/" + database;
+    if (url.startsWith("jdbc:mysql:") || url.startsWith("jdbc:mariadb:")) {
+      // A migration script often contains multiple statements.
+      props.setProperty("allowMultiQueries", "true");
     }
 
     connection = DriverManager.getConnection(url, props);
   }
 
+  private static String convertToJdbcUrl(String url, String jdbcPrefix, Properties props) throws URISyntaxException {
+    var uri = new URI(url);
+    var host = uri.getHost();
+    var port = uri.getPort();
+    var database = uri.getPath().substring(1);
+    var portStr = port == -1 ? "" : ":" + port;
+
+    var userInfo = uri.getUserInfo();
+
+    if (userInfo != null) {
+      var userAndPassword = userInfo.split(":", 2);
+
+      if (userAndPassword.length == 2) {
+        props.setProperty("user", userAndPassword[0]);
+        props.setProperty("password", userAndPassword[1]);
+      }
+    }
+
+    return jdbcPrefix + host + portStr + "/" + database;
+  }
+
   DatabaseConnection(Connection connection) {
     this.connection = connection;
+  }
+
+  private Dialect dialect;
+
+  public Dialect getDialect() throws SQLException {
+    if (dialect == null) {
+      dialect = Dialect.fromProductName(connection.getMetaData().getDatabaseProductName());
+    }
+    return dialect;
+  }
+
+  public interface Transaction {
+    void run() throws SQLException;
+  }
+
+  /**
+   * Runs the given block in a transaction. The transaction is rolled back if the block throws.
+   * Note that, on MySQL and MariaDB, DDL statements commit implicitly and cannot be rolled back.
+   */
+  public void inTransaction(Transaction transaction) throws SQLException {
+    connection.setAutoCommit(false);
+    try {
+      transaction.run();
+      connection.commit();
+    } catch (Exception e) {
+      try {
+        connection.rollback();
+      } catch (SQLException rollbackException) {
+        e.addSuppressed(rollbackException);
+      }
+      throw e;
+    } finally {
+      connection.setAutoCommit(true);
+    }
   }
 
   public void execute(String sql) throws SQLException {

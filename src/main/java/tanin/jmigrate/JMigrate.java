@@ -18,6 +18,7 @@ public class JMigrate implements AutoCloseable {
   public final AlreadyMigratedScriptService alreadyMigratedScriptService;
   public final DatabaseConnection databaseConnection;
   public final LockService lockService;
+  public final InProgressScriptService inProgressScriptService;
   public final MigrateScriptDir migrateScriptDir;
   public final boolean allowExecutingDownScripts;
 
@@ -32,6 +33,20 @@ public class JMigrate implements AutoCloseable {
   public static class ExecutingDownScriptForbiddenException extends Exception {
     public ExecutingDownScriptForbiddenException(String message) {
       super(message);
+    }
+  }
+
+  /**
+   * Thrown when a migration script failed midway on a database that cannot roll back DDL statements (MySQL and
+   * MariaDB). The database might be partially migrated and needs to be fixed manually.
+   */
+  public static class PartiallyAppliedScriptException extends Exception {
+    public PartiallyAppliedScriptException(String message) {
+      super(message);
+    }
+
+    public PartiallyAppliedScriptException(String message, Throwable cause) {
+      super(message, cause);
     }
   }
 
@@ -80,6 +95,7 @@ public class JMigrate implements AutoCloseable {
     boolean allowExecutingDownScripts
   ) {
     this.lockService = lockService;
+    this.inProgressScriptService = new InProgressScriptService(databaseConnection);
     this.databaseConnection = databaseConnection;
     this.alreadyMigratedScriptService = alreadyMigratedScriptService;
     this.migrateScriptDir = migrateScriptDir;
@@ -110,28 +126,44 @@ public class JMigrate implements AutoCloseable {
   }
 
   public void setUpIfNeeded() throws SQLException {
+    var dialect = databaseConnection.getDialect();
+
+    // The identifiers are intentionally unquoted because MySQL treats double-quoted strings as string literals.
     databaseConnection.execute("""
-      CREATE TABLE IF NOT EXISTS "jmigrate_already_migrated_script"
+      CREATE TABLE IF NOT EXISTS jmigrate_already_migrated_script
       (
           id          INT       NOT NULL PRIMARY KEY,
-          up_script   TEXT      NOT NULL,
-          down_script TEXT      NOT NULL,
-          applied_at  TIMESTAMP NOT NULL
-      );""");
+          up_script   %s        NOT NULL,
+          down_script %s        NOT NULL,
+          applied_at  %s        NOT NULL
+      )""".formatted(dialect.textType, dialect.textType, dialect.timestampType));
 
     databaseConnection.execute("""
-      CREATE TABLE IF NOT EXISTS "jmigrate_lock"
+      CREATE TABLE IF NOT EXISTS jmigrate_lock
       (
           locked      BOOL      NOT NULL UNIQUE,
-          salt        TEXT      NOT NULL,
-          acquired_at TIMESTAMP NOT NULL
-      );""");
+          salt        %s        NOT NULL,
+          acquired_at %s        NOT NULL
+      )""".formatted(dialect.textType, dialect.timestampType));
+
+    if (!dialect.supportsTransactionalDdl) {
+      databaseConnection.execute("""
+        CREATE TABLE IF NOT EXISTS jmigrate_in_progress_script
+        (
+            id          INT       NOT NULL,
+            direction   %s        NOT NULL,
+            script      %s        NOT NULL,
+            started_at  %s        NOT NULL
+        )""".formatted(dialect.textType, dialect.textType, dialect.timestampType));
+    }
   }
 
-  public void migrate() throws SQLException, InterruptedException, TimeoutException, ExecutingDownScriptForbiddenException {
+  public void migrate() throws SQLException, InterruptedException, TimeoutException, ExecutingDownScriptForbiddenException, PartiallyAppliedScriptException {
     setUpIfNeeded();
 
     lockService.lock(() -> {
+      ensureNoPartiallyAppliedScript();
+
       var migrateScripts = getMigrateScripts(migrateScriptDir);
       var alreadyMigratedScripts = alreadyMigratedScriptService.getAll();
 
@@ -153,17 +185,84 @@ public class JMigrate implements AutoCloseable {
     });
   }
 
-  public void applyUp(MigrateScript[] migrateScripts, int startIndex) throws SQLException {
-    for (var i = startIndex; i < migrateScripts.length; i++) {
-      logger.info("Applying the up script of " + migrateScripts[i].id() + ".sql");
-      try {
-        databaseConnection.execute(migrateScripts[i].up());
-        alreadyMigratedScriptService.insert(migrateScripts[i]);
-        logger.info("Applied the up script of " + migrateScripts[i].id() + ".sql");
-      } catch (Exception e) {
-        logger.log(Level.SEVERE, "An error occurred while applying the up script of " + migrateScripts[i].id() + ".sql", e);
-        throw new RuntimeException(e);
+  private static String describe(int id, InProgressScript.Direction direction) {
+    return "the " + (direction == InProgressScript.Direction.UP ? "up" : "down") + " script of " + id + ".sql";
+  }
+
+  private static String buildPartiallyAppliedMessage(int id, InProgressScript.Direction direction) {
+    var scriptDesc = describe(id, direction);
+    return "Executing " + scriptDesc + " failed midway, and the database might be partially migrated." +
+      " MySQL and MariaDB cannot roll back DDL statements (e.g. CREATE, ALTER, DROP), so some statements of the script might have been applied." +
+      " Please inspect the database and manually revert the applied statements, so the database is in the state before " + scriptDesc + " was executed." +
+      " Then, delete the row (id=" + id + ", direction=" + direction.name() + ") from the table `jmigrate_in_progress_script` and run JMigrate again." +
+      " To avoid this situation, we recommend having only one DDL statement per migration script on MySQL and MariaDB.";
+  }
+
+  public void ensureNoPartiallyAppliedScript() throws SQLException, PartiallyAppliedScriptException {
+    if (databaseConnection.getDialect().supportsTransactionalDdl) {
+      return;
+    }
+
+    var inProgressScripts = inProgressScriptService.getAll();
+    if (inProgressScripts.length > 0) {
+      var script = inProgressScripts[0];
+      throw new PartiallyAppliedScriptException(buildPartiallyAppliedMessage(script.id(), script.direction()));
+    }
+  }
+
+  /**
+   * Executes the script and records it in a single transaction. On databases where DDL cannot be rolled back,
+   * the script is marked as in-progress beforehand, so a failure midway can be detected and reported.
+   */
+  private void executeScript(
+    int id,
+    InProgressScript.Direction direction,
+    String script,
+    DatabaseConnection.Transaction recordScript
+  ) throws PartiallyAppliedScriptException {
+    var scriptDesc = describe(id, direction);
+    boolean trackProgress;
+    try {
+      trackProgress = !databaseConnection.getDialect().supportsTransactionalDdl;
+      if (trackProgress) {
+        inProgressScriptService.insert(id, direction, script);
       }
+    } catch (Exception e) {
+      logger.log(Level.SEVERE, "An error occurred before executing " + scriptDesc, e);
+      throw new RuntimeException(e);
+    }
+
+    try {
+      databaseConnection.inTransaction(() -> {
+        databaseConnection.execute(script);
+        recordScript.run();
+        if (trackProgress) {
+          inProgressScriptService.remove(id, direction);
+        }
+      });
+    } catch (Exception e) {
+      logger.log(Level.SEVERE, "An error occurred while executing " + scriptDesc, e);
+      if (trackProgress) {
+        throw new PartiallyAppliedScriptException(
+          buildPartiallyAppliedMessage(id, direction) + " The error was: " + e.getMessage(),
+          e
+        );
+      }
+      throw new RuntimeException(e);
+    }
+  }
+
+  public void applyUp(MigrateScript[] migrateScripts, int startIndex) throws PartiallyAppliedScriptException {
+    for (var i = startIndex; i < migrateScripts.length; i++) {
+      var migrateScript = migrateScripts[i];
+      logger.info("Applying the up script of " + migrateScript.id() + ".sql");
+      executeScript(
+        migrateScript.id(),
+        InProgressScript.Direction.UP,
+        migrateScript.up(),
+        () -> alreadyMigratedScriptService.insert(migrateScript)
+      );
+      logger.info("Applied the up script of " + migrateScript.id() + ".sql");
     }
   }
 
@@ -171,7 +270,7 @@ public class JMigrate implements AutoCloseable {
     AlreadyMigratedScript[] alreadyMigratedScripts,
     int leastRollbackedIndex,
     MigrateScript[] migrateScripts
-  ) throws ExecutingDownScriptForbiddenException {
+  ) throws ExecutingDownScriptForbiddenException, PartiallyAppliedScriptException {
     for (var i = alreadyMigratedScripts.length - 1; i >= leastRollbackedIndex; i--) {
       if (!allowExecutingDownScripts) {
         var scriptFilename = alreadyMigratedScripts[leastRollbackedIndex].id() + ".sql";
@@ -182,15 +281,15 @@ public class JMigrate implements AutoCloseable {
         );
       }
 
-      logger.info("Applying the down script of " + alreadyMigratedScripts[i].id() + ".sql (previous version)");
-      try {
-        databaseConnection.execute(alreadyMigratedScripts[i].down());
-        alreadyMigratedScriptService.remove(alreadyMigratedScripts[i]);
-        logger.info("Applied the down script of " + alreadyMigratedScripts[i].id() + ".sql (previous version)");
-      } catch (Exception e) {
-        logger.log(Level.SEVERE, "An error occurred while applying the down script of " + alreadyMigratedScripts[i].id() + ".sql (previous version)", e);
-        throw new RuntimeException(e);
-      }
+      var alreadyMigratedScript = alreadyMigratedScripts[i];
+      logger.info("Applying the down script of " + alreadyMigratedScript.id() + ".sql (previous version)");
+      executeScript(
+        alreadyMigratedScript.id(),
+        InProgressScript.Direction.DOWN,
+        alreadyMigratedScript.down(),
+        () -> alreadyMigratedScriptService.remove(alreadyMigratedScript)
+      );
+      logger.info("Applied the down script of " + alreadyMigratedScript.id() + ".sql (previous version)");
     }
   }
 

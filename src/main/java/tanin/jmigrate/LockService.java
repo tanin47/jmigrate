@@ -17,10 +17,10 @@ public class LockService {
   }
 
   public interface Process {
-    void process() throws SQLException, JMigrate.ExecutingDownScriptForbiddenException;
+    void process() throws SQLException, JMigrate.ExecutingDownScriptForbiddenException, JMigrate.PartiallyAppliedScriptException;
   }
 
-  void lock(Process process) throws SQLException, InterruptedException, TimeoutException, JMigrate.ExecutingDownScriptForbiddenException {
+  void lock(Process process) throws SQLException, InterruptedException, TimeoutException, JMigrate.ExecutingDownScriptForbiddenException, JMigrate.PartiallyAppliedScriptException {
     var salt = java.util.UUID.randomUUID().toString();
     try {
       acquireLock(salt);
@@ -40,7 +40,7 @@ public class LockService {
 
       try {
         connection.execute(
-          "INSERT INTO \"jmigrate_lock\" (\"locked\", \"salt\", \"acquired_at\") VALUES (?, ?, ?);",
+          "INSERT INTO jmigrate_lock (locked, salt, acquired_at) VALUES (?, ?, ?)",
           new Object[]{
             true,
             salt,
@@ -49,7 +49,9 @@ public class LockService {
         );
         break;
       } catch (SQLException e) {
-        if (e.getSQLState().equals("23505")) {
+        // SQLSTATE class 23 is an integrity constraint violation (i.e. the lock already exists).
+        // PostgreSQL uses 23505, and MySQL/MariaDB use 23000.
+        if (e.getSQLState() != null && e.getSQLState().startsWith("23")) {
           logger.info("Unable to acquire the lock for JMigrate. Sleeping for 1 second...");
           Thread.sleep(1000);
         } else {
@@ -63,7 +65,7 @@ public class LockService {
   public void releaseLock(String salt) throws SQLException {
     logger.info("Releasing lock for JMigrate");
     connection.execute(
-      "DELETE FROM \"jmigrate_lock\" WHERE \"salt\" = ?",
+      "DELETE FROM jmigrate_lock WHERE salt = ?",
       new Object[]{salt}
     );
     logger.info("Released lock for JMigrate");

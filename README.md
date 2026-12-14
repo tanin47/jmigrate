@@ -27,7 +27,7 @@ Try it out for your apps today! Please don't hesitate to open an issue if you ha
 |---------------|----------------|
 | PostgreSQL    | ✅ Supported    |
 | SQLite        | ✅ Supported    |
-| MySQL         | 🔜 Coming Soon |
+| MySQL         | ✅ Supported    |
 | MariaDB       | 🔜 Coming Soon |
 | Oracle        | 🔜 Coming Soon |
 | MS SQL Server | 🔜 Coming Soon |
@@ -90,7 +90,7 @@ Then, when you app starts, you must call JMigrate to migrate your database:
 import tanin.jmigrate.JMigrate;
 
 JMigrate.migrate(
-  "postgres://jmigrate_test_user:test@127.0.0.1:5432/jmigrate_test", // The target database JDBC URL.
+  "postgres://jmigrate_test_user:test@127.0.0.1:5432/jmigrate_test", // The target database URL. It can be a JDBC URL (e.g. jdbc:postgresql://..., jdbc:mysql://..., jdbc:sqlite:...) or postgres://user:pass@host:port/db or mysql://user:pass@host:port/db
   YourApp.class, // The class that can access the resources. It should be a class that is in the same jar as the rsources that contain the migration scripts.
   "/migrations // The dir of the migration scripts within the resources,
   false // `allowExecutingDownScripts` indicates whether to allow the down script execution. Recommendation: false for production and true for development.
@@ -124,10 +124,32 @@ If you accidentally modify a prior migration script, we recommend reverting the 
 If you really want the modification, then you will need to modify the record in `jmigrate_already_migrated_script` to
 match your modified script.
 
+### Transactions and partially applied scripts
+
+Each migration script and its record in `jmigrate_already_migrated_script` are executed in a single transaction.
+
+On PostgreSQL and SQLite, DDL statements (e.g. `CREATE`, `ALTER`, `DROP`) are transactional. If a script fails midway,
+the whole script is rolled back, and you can simply fix the script and run JMigrate again.
+
+On MySQL, DDL statements are committed implicitly and cannot be rolled back. If a script fails midway, the statements
+before the failing one remain applied. To detect this, JMigrate records the script in the table `jmigrate_in_progress_script` 
+before executing it and removes the record once the script succeeds. If a script fails, JMigrate throws `PartiallyAppliedScriptException` and 
+refuses to run until the partially applied script is resolved. To resolve it:
+
+1. Inspect the database and manually revert the statements that were applied, so the database is in the state before the script was executed.
+2. Delete the corresponding row from `jmigrate_in_progress_script`.
+3. Fix the script and run JMigrate again.
+
+On MySQL, we recommend having only one DDL statement per migration script. Since MySQL 8.0, a single DDL statement is atomic, so
+a failed script with one DDL statement never leaves the database partially migrated.
+
 How to develop
 ---------------
 
-1. `./gradlew test` in order to run all tests.
+1. Set up the test databases:
+   - PostgreSQL: run `./setup/setup_db.sh`.
+   - MySQL: run `mysql -u root < ./setup/mysql.sql`, or use Docker: `docker run -d -e MYSQL_ROOT_PASSWORD=test -e MYSQL_DATABASE=jmigrate_test -e MYSQL_USER=jmigrate_test_user -e MYSQL_PASSWORD=test -p 3306:3306 mysql:8.4`
+2. `./gradlew test` in order to run all tests.
 
 
 How to publish the JAR file

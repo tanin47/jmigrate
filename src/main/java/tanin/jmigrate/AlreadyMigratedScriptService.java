@@ -34,7 +34,7 @@ public class AlreadyMigratedScriptService {
 
   public void insert(MigrateScript migrateScript) throws SQLException {
     connection.execute(
-      "INSERT INTO \"jmigrate_already_migrated_script\" (\"id\", \"up_script\", \"down_script\", \"applied_at\") VALUES (?, ?, ?, ?);",
+      "INSERT INTO jmigrate_already_migrated_script (id, up_script, down_script, applied_at) VALUES (?, ?, ?, ?)",
       new Object[]{
         migrateScript.id(),
         migrateScript.up(),
@@ -46,7 +46,7 @@ public class AlreadyMigratedScriptService {
 
   public void remove(AlreadyMigratedScript alreadyMigratedScript) throws SQLException {
     connection.execute(
-      "DELETE FROM \"jmigrate_already_migrated_script\" WHERE \"id\" = ?",
+      "DELETE FROM jmigrate_already_migrated_script WHERE id = ?",
       new Object[]{
         alreadyMigratedScript.id()
       }
