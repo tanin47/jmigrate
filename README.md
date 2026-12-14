@@ -207,7 +207,7 @@ as partially applied. In that case, there is nothing to revert, and you only nee
 
 Data changes (`INSERT`, `UPDATE`, `DELETE`) are transactional on MySQL (with InnoDB), as long as no DDL statement is executed in between.
 
-On PostgreSQL, `allowMultipleStatementsOnMySQL` has no effect. PostgreSQL always allows multiple statements because a failed script is rolled back entirely.
+On PostgreSQL and SQLite, `allowMultipleStatementsOnMySQL` has no effect. They always allow multiple statements because a failed script is rolled back entirely.
 
 
 How it works

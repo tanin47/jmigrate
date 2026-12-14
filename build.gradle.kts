@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "tanin.jmigrate"
-version = "0.5.0"
+version = "0.5.1"
 
 description = "JMigrate: database migration management"
 

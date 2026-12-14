@@ -261,7 +261,7 @@ public class JMigrate implements AutoCloseable {
 
     try {
       databaseConnection.inTransaction(() -> {
-        databaseConnection.execute(script);
+        databaseConnection.executeScript(script);
         recordScript.run();
         if (trackProgress) {
           inProgressScriptService.remove(id, direction);

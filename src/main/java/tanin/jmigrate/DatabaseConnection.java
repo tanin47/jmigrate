@@ -103,6 +103,22 @@ public class DatabaseConnection implements AutoCloseable {
     }
   }
 
+  /**
+   * Executes a migration script, which might contain multiple statements.
+   */
+  public void executeScript(String script) throws SQLException {
+    if (getDialect() == Dialect.SQLITE) {
+      // SQLite's PreparedStatement (and Statement.execute) only executes the first statement and silently ignores
+      // the rest. Statement.executeUpdate executes all the statements.
+      logger.info("Executing: " + script);
+      try (var stmt = connection.createStatement()) {
+        stmt.executeUpdate(script);
+      }
+    } else {
+      execute(script);
+    }
+  }
+
   public void execute(String sql) throws SQLException {
     execute(sql, new Object[0]);
   }
