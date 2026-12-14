@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 public class MigrateTest extends Base {
   @Test
-  void migrateAndAutoRollback() throws Exception {
+  public void migrateAndAutoRollback() throws Exception {
     // We want to test the static method:
     JMigrate.migrate(DATABASE_URL, MigrateTest.class, "/mysql/testsql", false);
 
@@ -45,7 +45,7 @@ public class MigrateTest extends Base {
   }
 
   @Test
-  void reportPartiallyAppliedScript() throws Exception {
+  public void reportPartiallyAppliedScript() throws Exception {
     var partialDir = new JMigrate.MigrateScriptDir(MigrateTest.class, "/mysql/partialsql");
     var migrate = new JMigrate(DATABASE_URL, partialDir, true, true);
 
@@ -89,11 +89,11 @@ public class MigrateTest extends Base {
   }
 
   @Test
-  void rejectMultipleStatementsByDefault() throws Exception {
+  public void rejectMultipleStatementsByDefault() throws Exception {
     var multiDir = new JMigrate.MigrateScriptDir(MigrateTest.class, "/mysql/multisql");
 
     // allowMultiQueries=true in the URL must not bypass the default.
-    for (var url : new String[]{DATABASE_URL, "jdbc:mysql://127.0.0.1:3306/jmigrate_test?user=jmigrate_test_user&password=test&allowMultiQueries=true"}) {
+    for (var url : new String[]{DATABASE_URL, jdbcUrl("allowMultiQueries=true")}) {
       try (var migrate = new JMigrate(url, multiDir, true)) {
         var ex = assertThrows(RuntimeException.class, migrate::migrate);
         assertTrue(ex.getMessage().contains("only one statement per script is allowed"), ex.getMessage());
@@ -108,7 +108,7 @@ public class MigrateTest extends Base {
   }
 
   @Test
-  void allowMultipleStatementsOnMySQLWhenOptedIn() throws Exception {
+  public void allowMultipleStatementsOnMySQLWhenOptedIn() throws Exception {
     JMigrate.migrate(DATABASE_URL, MigrateTest.class, "/mysql/multisql", false, true);
 
     var multiDir = new JMigrate.MigrateScriptDir(MigrateTest.class, "/mysql/multisql");
@@ -121,7 +121,7 @@ public class MigrateTest extends Base {
   }
 
   @Test
-  void getMigrateScripts() {
+  public void getMigrateScripts() {
     var scripts = JMigrate.getMigrateScripts(new JMigrate.MigrateScriptDir(MigrateTest.class, "/mysql/testsql"));
     assertEquals(3, scripts.length);
     assertEquals(

@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "tanin.jmigrate"
-version = "0.6.0"
+version = "0.7.0"
 
 description = "JMigrate: database migration management"
 
@@ -43,6 +43,7 @@ dependencies {
     testImplementation("org.postgresql:postgresql:42.7.8")
     testImplementation("org.xerial:sqlite-jdbc:3.51.0.0")
     testImplementation("com.mysql:mysql-connector-j:9.1.0")
+    testImplementation("org.mariadb.jdbc:mariadb-java-client:3.5.1")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

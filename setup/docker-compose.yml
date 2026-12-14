@@ -1,0 +1,50 @@
+# The databases needed by JMigrate's tests. These are the same images CI uses.
+# Use ./setup/start_databases.sh to start them.
+#
+# The host ports can be overridden with POSTGRES_PORT, MYSQL_PORT, and MARIADB_PORT.
+name: jmigrate-test-databases
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: jmigrate_test
+      POSTGRES_USER: jmigrate_test_user
+      POSTGRES_PASSWORD: test
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "jmigrate_test_user", "-d", "jmigrate_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: test
+      MYSQL_DATABASE: jmigrate_test
+      MYSQL_USER: jmigrate_test_user
+      MYSQL_PASSWORD: test
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ptest"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  mariadb:
+    image: mariadb:11.4
+    environment:
+      MARIADB_ROOT_PASSWORD: test
+      MARIADB_DATABASE: jmigrate_test
+      MARIADB_USER: jmigrate_test_user
+      MARIADB_PASSWORD: test
+    ports:
+      - "${MARIADB_PORT:-3307}:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
