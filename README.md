@@ -269,17 +269,20 @@ The MariaDB tests run all the MySQL tests twice: once with the MariaDB JDBC driv
 These are the same images CI uses.
 
 1. Start Docker.
-2. Run `./setup/start_databases.sh`. It waits until all the databases are ready and prints their URLs.
-3. Run `./gradlew test`.
-4. When you're done, run `docker compose -f setup/docker-compose.yml down`.
+2. Run `./setup/start_databases.sh`. It runs in the foreground and shows the databases' logs. Once all the databases are ready, it prints their URLs.
+3. In another terminal, run `./gradlew test`.
+4. When you're done, press Ctrl+C in the first terminal to stop the databases.
 
-Running `./setup/start_databases.sh` again recreates the containers, which gives you fresh databases.
+`./setup/start_databases.sh` removes the existing containers before starting, so every run gives you fresh databases.
 
 If a database is already running on your machine (e.g. a local PostgreSQL on port 5432), the port is taken, and its container fails to start.
 Either stop the local database (e.g. `brew services stop postgresql@16`), or map the container to another port and point the tests at it:
 
 ```
+# In the first terminal:
 POSTGRES_PORT=5433 ./setup/start_databases.sh
+
+# In another terminal:
 JMIGRATE_TEST_POSTGRES_URL=postgres://jmigrate_test_user:test@127.0.0.1:5433/jmigrate_test ./gradlew test
 ```
 

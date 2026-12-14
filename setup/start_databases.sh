@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Starts PostgreSQL, MySQL, and MariaDB for JMigrate's tests with Docker Compose, and waits until they are ready.
-# Running it again recreates the containers, which gives you fresh databases.
+# Starts PostgreSQL, MySQL, and MariaDB for JMigrate's tests with Docker Compose in the foreground.
+# The existing containers are removed on every run, which gives you fresh databases.
+# Press Ctrl+C to stop them.
 #
 # Usage: ./setup/start_databases.sh
 #
@@ -17,11 +18,27 @@ MYSQL_PORT="${MYSQL_PORT:-3306}"
 MARIADB_PORT="${MARIADB_PORT:-3307}"
 export POSTGRES_PORT MYSQL_PORT MARIADB_PORT
 
-echo "Starting the databases..."
-docker compose -f "$COMPOSE_FILE" up -d --force-recreate --wait
+# `docker compose up --wait` only works when detached, so the readiness is checked in the background instead.
+print_when_ready() {
+  local total
+  total="$(docker compose -f "$COMPOSE_FILE" config --services | wc -l | tr -d ' ')"
+  until [ "$(docker compose -f "$COMPOSE_FILE" ps --format '{{.Health}}' 2>/dev/null | grep -cx healthy)" = "$total" ]; do
+    sleep 1
+  done
+  echo
+  echo "All databases are ready:"
+  echo "  PostgreSQL: postgres://jmigrate_test_user:test@127.0.0.1:$POSTGRES_PORT/jmigrate_test"
+  echo "  MySQL:      mysql://jmigrate_test_user:test@127.0.0.1:$MYSQL_PORT/jmigrate_test"
+  echo "  MariaDB:    mariadb://jmigrate_test_user:test@127.0.0.1:$MARIADB_PORT/jmigrate_test"
+  echo "Press Ctrl+C to stop them."
+  echo
+}
 
-echo "All databases are ready:"
-echo "  PostgreSQL: postgres://jmigrate_test_user:test@127.0.0.1:$POSTGRES_PORT/jmigrate_test"
-echo "  MySQL:      mysql://jmigrate_test_user:test@127.0.0.1:$MYSQL_PORT/jmigrate_test"
-echo "  MariaDB:    mariadb://jmigrate_test_user:test@127.0.0.1:$MARIADB_PORT/jmigrate_test"
-echo "Stop them with: docker compose -f $COMPOSE_FILE down"
+# Remove the existing containers first, so the databases are fresh, and the readiness check doesn't see old containers.
+docker compose -f "$COMPOSE_FILE" down --remove-orphans
+
+print_when_ready &
+READY_PID=$!
+trap 'kill "$READY_PID" 2>/dev/null || true' EXIT
+
+docker compose -f "$COMPOSE_FILE" up
